@@ -1,0 +1,178 @@
+/// Dustoff: swallows every keyboard, trackpad and mouse event so you can wipe them down with
+/// the laptop on. A menu-bar item says it's active; holding the trackpad down shows a
+/// countdown, and five seconds of holding quits (which gives input back).
+///
+/// Everything runs on the main thread. The event tap's callback only writes a byte to a pipe
+/// that the UI loop watches; `main` retries the lock until Accessibility is granted.
+namespace dustoff
+
+const HOLD_NS: u64 = 5_000_000_000
+const SECOND_NS: u64 = 1_000_000_000
+/// How long the "locked" notice shows once input is blocked.
+const NOTICE_NS: u64 = 3_000_000_000
+const WIDTH: f32 = 300.0
+const HEIGHT: f32 = 90.0
+/// Gap between the overlay and the bottom of the usable screen.
+const MARGIN: f32 = 120.0
+const BAR_WIDTH: f32 = 240.0
+
+@derive(Copy, Eq, Show)
+enum Phase {
+    /// Accessibility isn't granted yet; input still works.
+    Waiting
+    /// Input is blocked and the "locked" notice is up.
+    Notice { until: u64 }
+    /// Input is blocked, nothing on screen.
+    Locked
+    /// The trackpad has been held down since `since`.
+    Holding { since: u64, now: u64 }
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    /// Only wakes the loop, which retries the lock.
+    Retry
+    /// The event tap wrote to the pipe.
+    Input
+    NoticeOver
+    /// Advance the countdown.
+    Tick
+}
+
+/// What the event tap's callback writes to the pipe.
+const DOWN: u8 = 1
+const UP: u8 = 2
+const TAP_DISABLED: u8 = 3
+
+@derive(Copy)
+struct State {
+    phase: Phase = .Waiting
+    pipe: std.sys.PipePair
+    tap: Option<Port> = .None
+}
+
+fn seconds_left(held_ns: u64) -> u64 {
+    if held_ns >= HOLD_NS { 0 } else { (HOLD_NS - held_ns + SECOND_NS - 1) / SECOND_NS }
+}
+
+/// A trackpad press starts the countdown; letting go cancels it.
+fn Phase.after_input(p: Phase, byte: u8, now: u64) -> Phase {
+    if byte == DOWN { return .Holding { since: now, now } }
+    if byte == UP && p is .Holding { .. } { return .Locked }
+    p
+}
+
+fn rgb(hex: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(hex, 1.0)) }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.phase is .Waiting | .Locked { return }
+    let pill = v.style(ui.Style {
+        pad: ui.Insets.all(16.0)
+        radius: 16.0
+        bg: rgb(0x161616)
+        border_w: 1.0
+        border: rgb(0x2E2E2E)
+        fade_exit: true
+        transition: .Curve(motion.Spring { duration: 0.15, bounce: 0.0 })
+    })
+    let title = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: rgb(0xE8E8E8) })
+    let label = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: rgb(0xE8E8E8) })
+    let hint = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: rgb(0xA4A4A4) })
+    let track = v.style(ui.Style { radius: 2.0, bg: rgb(0x3A3A3A) })
+    let fill = v.style(ui.Style { radius: 2.0, bg: rgb(0x5DC879) })
+    v.col("root", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if s.phase is .Holding { since, now } {
+            let held = std.num.min(now - since, HOLD_NS)
+            v.col("pill", ui.Box { w: .Hug, gap: 12.0, style: pill }) { mut v =>
+                v.text("left", "Keep holding to exit · ${seconds_left(held)}", label)
+                v.row("track", ui.Box { w: .Fixed(BAR_WIDTH), h: .Fixed(4.0), style: track }) { mut v =>
+                    let w = BAR_WIDTH * held.to_f32() / HOLD_NS.to_f32()
+                    v.rect("fill", ui.Box { w: .Fixed(w), h: .Fixed(4.0), style: fill })
+                }
+            }
+        } else {
+            v.col("pill", ui.Box { w: .Hug, gap: 4.0, align: .Center, style: pill }) { mut v =>
+                v.text("locked", "Keyboard and trackpad locked", title)
+                v.text("hint", "Hold click for 5 seconds to exit", hint)
+            }
+        }
+    }
+}
+
+fn on(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.os.Libc } {
+    match msg {
+        .Retry => {}
+        .Input => {
+            let buf = [0u8; 64]
+            let n = std.os.Libc.read(s.pipe.read, mut buf) ?? 0
+            for i in 0..n.to_u64() {
+                // macOS turns off a tap it thinks stalled; turn it straight back on.
+                if buf[i] == TAP_DISABLED && s.tap is .Some(tap) { Mac.tap_enable(tap, true) }
+                s.phase = s.phase.after_input(buf[i], std.perf.now_ns())
+            }
+        }
+        // A press since then replaced the notice with the countdown, which stays up.
+        .NoticeOver => if s.phase is .Notice { .. } { s.phase = .Locked }
+        .Tick => if s.phase is .Holding { since, .. } {
+            let now = std.perf.now_ns()
+            s.phase = .Holding { since, now }
+            if now - since >= HOLD_NS { cmds.quit() }
+        }
+    }
+}
+
+/// Bottom centre of the display under the pointer.
+fn overlay_origin(d: ui.DisplayMetrics) -> ui.app.Point {
+    let r = d.visible_rect()
+    ui.app.Point { x: r.x + (r.w - WIDTH) / 2.0, y: r.y + MARGIN }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.os.Libc, ui.WindowHost, Mac } {
+            let pipe = std.sys.PipePair { read: -1, write: -1 }
+            if (Mac.pipe(mut pipe) ?? -1) < 0 { return 2 }
+            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            defer r.close()
+            let s = State { pipe }
+            let button: Option<Obj> = .None
+            let origin: Option<ui.app.Point> = .None
+            while r.next(mut s, { s, mut sh =>
+                sh.window_with(ui.app.MAIN, "Dustoff", ui.app.WindowSpec {
+                    kind: .OverlayHud { size: ui.app.Size { w: WIDTH, h: HEIGHT }, origin, ignores_mouse: true, close: .Close }
+                })
+                sh.fd(s.pipe.read, .Input)
+                // The first turn only opens the window, which starts AppKit.
+                if button is .None { sh.frame() }
+                match s.phase {
+                    .Waiting => sh.every("lock", std.time.millis(1000), .Retry)
+                    .Notice { until } => sh.at("notice", until, .NoticeOver)
+                    .Holding { .. } => sh.every("tick", std.time.millis(16), .Tick)
+                    .Locked => {}
+                }
+            }, { _, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds => on(mut s, msg, mut cmds) }) {
+                if !r.is_open(ui.app.MAIN) { return 2 }
+                if !(s.phase is .Waiting) { continue }
+                let item = match button {
+                    .Some(b) => b
+                    .None => {
+                        let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_dock_icon_visible(false) }
+                        add_status_item()
+                    }
+                }
+                s.tap = block_input(s.pipe.write)
+                if s.tap is .Some(_) {
+                    let _ = r.with_window(ui.app.MAIN) { mut w => origin = w.display_at_pointer().map { move d => overlay_origin(d) } }
+                    s.phase = .Notice { until: r.now_ns() + NOTICE_NS }
+                    show_status(item, true)
+                    r.invalidate(ui.app.MAIN)
+                } else if button is .None {
+                    // macOS shows its Accessibility prompt once; then we retry until it's granted.
+                    let _ = Mac.request_access()
+                }
+                button = .Some(item)
+            }
+            0
+        }
+    }
+}

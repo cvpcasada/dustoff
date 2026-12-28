@@ -1,0 +1,47 @@
+/// Lock your Mac's keyboard and trackpad while you clean them.
+Package {
+    name: "dustoff"
+    version: "0.1.0"
+    toolchain: "0.0.25"
+    src: "src"
+    entry: "dustoff.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "motion", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "CG*"
+            "CF*"
+            "kCFRunLoopCommonModes"
+            "dustoff_on_event"
+            "pipe"
+            "sel_registerName"
+            "NSStatusBar"
+            "NSString"
+            "NSData"
+            "NSImage"
+            "NSMenu"
+            "NSMenuItem"
+            "alloc"
+            "retain"
+            "new"
+            "systemStatusBar"
+            "statusItemWithLength:"
+            "button"
+            "setImage:"
+            "setMenu:"
+            "setAppearsDisabled:"
+            "setToolTip:"
+            "stringWithUTF8String:"
+            "dataWithBytes:length:"
+            "initWithData:"
+            "setSize:"
+            "setTemplate:"
+            "initWithTitle:action:keyEquivalent:"
+            "addItem:"
+        ]
+        macos: Link { frameworks: ["AppKit", "CoreFoundation", "CoreGraphics"] }
+    }
+}

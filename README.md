@@ -14,7 +14,7 @@ The power button can't be blocked. Holding it is the last-resort way out.
 
 ## Install
 
-Requires macOS and Rust 1.99.1 or newer ([rustup](https://rustup.rs)).
+Requires macOS 15 or newer on Apple silicon, the Xcode Command Line Tools (16.3 or newer) and [Blood](https://blood-lang.org). `package.blood` pins Blood 0.0.25; if you have another version, `blood` offers to download that one.
 
 ```sh
 ./bundle.sh
@@ -25,13 +25,13 @@ open ~/Applications/Dustoff.app
 
 The first run of `bundle.sh` also creates a self-signed code-signing certificate, "Dustoff Local Signing", in your login keychain. Signing every build with it keeps the app's identity stable, so the Accessibility grant survives rebuilds. Delete it in Keychain Access to remove it.
 
-`cargo run` works too, but then macOS asks for Accessibility on behalf of your terminal app instead of Dustoff.
+`blood run` works too, but then macOS asks for Accessibility on behalf of your terminal app instead of Dustoff.
 
 ## How it works
 
-- `src/main.rs` is the whole app. An active `CGEventTap` on its own thread drops all input and watches for a left-button press.
-- The countdown and notice are an overlay drawn with [Rune](https://github.com/anomalyco/rune); the menu-bar item is a plain AppKit `NSStatusItem`.
-- `assets/` holds the menu-bar icon (an SVG drawn as a template image) and the app icon.
+- `src/main.blood` is the app: its state, the overlay and the main loop. The countdown and notice are drawn with [`ui`](https://github.com/anomalyco/blood/tree/dev/pkg/ui), Blood's native UI package.
+- `src/mac.blood` is the macOS side: an active `CGEventTap` that drops all input, and the menu-bar item, a plain AppKit `NSStatusItem`. The tap's callback writes trackpad presses and releases to a pipe that the main loop watches, so everything runs on one thread.
+- `assets/` holds the app icon. The menu-bar icon is an SVG in `src/mac.blood`, drawn as a template image.
 
 ## License
 

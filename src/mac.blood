@@ -1,0 +1,125 @@
+/// The macOS side: the event tap that swallows input, and the menu-bar item.
+namespace dustoff
+
+/// An Objective-C object kept for the life of the process.
+@derive(Copy) @repr(transparent)
+struct Obj { priv raw: u64 }
+
+@derive(Copy) @repr(transparent)
+struct Class { priv raw: u64 }
+
+@derive(Copy) @repr(transparent)
+struct Selector { priv raw: u64 }
+
+/// `NSSize`.
+@derive(Copy) @repr(C)
+struct Size { width: f64, height: f64 }
+
+/// A `CFMachPortRef`: the event tap.
+@derive(Copy) @repr(transparent)
+struct Port { priv raw: u64 }
+
+extern service Mac {
+    fn pipe(mut fds: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe"
+
+    fn tap_create(location: u32, placement: u32, options: u32, mask: u64, cb: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, ctx: u64) -> Option<Port> = "CGEventTapCreate"
+    fn tap_enable(tap: Port, on: bool) = "CGEventTapEnable"
+    fn request_access() -> bool = "CGRequestPostEventAccess"
+    fn port_source(alloc: Option<Obj>, port: Port, order: i64) -> Obj = "CFMachPortCreateRunLoopSource"
+    fn main_run_loop() -> Obj = "CFRunLoopGetMain"
+    fn add_source(rl: Obj, source: Obj, mode: Obj) = "CFRunLoopAddSource"
+    @c_symbol("kCFRunLoopCommonModes") fn common_modes() -> std.ffi.Ptr<Obj>
+    @c_symbol("dustoff_on_event") fn on_event_ptr() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+
+    fn selector(name: std.ffi.CStr) -> Selector = "sel_registerName"
+    @objc_class("NSStatusBar") fn status_bar_class() -> Class
+    @objc_class("NSString") fn string_class() -> Class
+    @objc_class("NSData") fn data_class() -> Class
+    @objc_class("NSImage") fn image_class() -> Class
+    @objc_class("NSMenu") fn menu_class() -> Class
+    @objc_class("NSMenuItem") fn menu_item_class() -> Class
+    @objc("alloc") fn alloc(cls: Class) -> Obj
+    @objc("new") fn new(cls: Class) -> Obj
+    @objc("retain") fn retain(o: Obj) -> Obj
+    @objc("systemStatusBar") fn system_status_bar(cls: Class) -> Obj
+    @objc("statusItemWithLength:") fn status_item(bar: Obj, length: f64) -> Obj
+    @objc("button") fn button(item: Obj) -> Obj
+    @objc("setImage:") fn set_image(button: Obj, image: Obj)
+    @objc("setMenu:") fn set_menu(item: Obj, menu: Obj)
+    @objc("setAppearsDisabled:") fn set_dimmed(button: Obj, dimmed: bool)
+    @objc("setToolTip:") fn set_tooltip(button: Obj, text: Obj)
+    @objc("stringWithUTF8String:") fn string(cls: Class, s: std.ffi.CStr) -> Obj
+    @objc("dataWithBytes:length:") fn data(cls: Class, bytes: [u8]) -> Obj
+    @objc("initWithData:") fn init_image(image: Obj, data: Obj) -> Option<Obj>
+    @objc("setSize:") fn set_size(image: Obj, move size: Size)
+    @objc("setTemplate:") fn set_template(image: Obj, on: bool)
+    @objc("initWithTitle:action:keyEquivalent:") fn init_menu_item(item: Obj, title: Obj, action: Selector, key: Obj) -> Obj
+    @objc("addItem:") fn add_item(menu: Obj, item: Obj)
+}
+
+const LEFT_MOUSE_DOWN: u32 = 1
+const LEFT_MOUSE_UP: u32 = 2
+const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFFFFFE
+const TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFFFFFF
+
+/// The event tap's callback. Swallows every event by returning NULL, and writes presses,
+/// releases and tap shutdowns to the pipe, whose descriptor is the tap's context value.
+@c_fn("dustoff_on_event")
+fn on_event(_proxy: u64, kind: u32, event: u64, pipe: u64) -> u64 needs { std.os.Libc } {
+    let disabled = kind == TAP_DISABLED_BY_TIMEOUT || kind == TAP_DISABLED_BY_USER_INPUT
+    let byte = if disabled { TAP_DISABLED } else if kind == LEFT_MOUSE_DOWN { DOWN } else if kind == LEFT_MOUSE_UP { UP } else { return 0 }
+    let _ = std.os.Libc.write(pipe.to_i32(), [byte]) ?? 0
+    if disabled { event } else { 0 }
+}
+
+/// Installs a HID-level event tap that drops all input, or `None` without Accessibility access.
+fn block_input(pipe: i32) -> Option<Port> needs { Mac, std.Unsafe } {
+    let tap = Mac.tap_create(0, 0, 0, std.u64.MAX, Mac.on_event_ptr(), pipe.to_u64())
+    if tap is .Some(port) {
+        Mac.add_source(Mac.main_run_loop(), Mac.port_source(.None, port, 0), Mac.common_modes().read())
+    }
+    tap
+}
+
+/// Black, not currentColor: AppKit draws it as a template image, tinted to the menu bar.
+const ICON: str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="37" height="37" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- keyboard outline (top-right corner opened up for the sparkle) + slash -->
+  <path d="M19.8715 19.8715C19.5957 19.9551 19.3031 20 19 20L5 20C3.3431 20 2 18.6569 2 17L2 7C2 5.6462 2.8967 4.5019 4.1285 4.1285M8 16L16 16M9.6569 4L14 4M22 10L22 16.3431M2 2L22 22"/>
+  <!-- sparkle -->
+  <path d="M20 1Q20 4 23 4Q20 4 20 7Q20 4 17 4Q20 4 20 1Z" stroke-width="1.5"/>
+  <!-- keys (top-right key removed to make room) -->
+  <path d="M13.5 7L14.5 7C14.7761 7 15 7.2239 15 7.5L15 8.5C15 8.7761 14.7761 9 14.5 9L13.5 9C13.2239 9 13 8.7761 13 8.5L13 7.5C13 7.2239 13.2239 7 13.5 7ZM5.5 11L6.5 11C6.7761 11 7 11.2239 7 11.5L7 12.5C7 12.7761 6.7761 13 6.5 13L5.5 13C5.2239 13 5 12.7761 5 12.5L5 11.5C5 11.2239 5.2239 11 5.5 11ZM17.5 11L18.5 11C18.7761 11 19 11.2239 19 11.5L19 12.5C19 12.7761 18.7761 13 18.5 13L17.5 13C17.2239 13 17 12.7761 17 12.5L17 11.5C17 11.2239 17.2239 11 17.5 11Z" fill="black" stroke="none"/>
+</svg>"#
+
+fn icon() -> Option<Obj> needs { Mac } {
+    let data = Mac.data(Mac.data_class(), std.bytes.of_str(ICON))
+    let .Some(image) = Mac.init_image(Mac.alloc(Mac.image_class()), data) else { return .None }
+    Mac.set_size(image, Size { width: 18.0, height: 18.0 })
+    Mac.set_template(image, true)
+    .Some(image)
+}
+
+/// Puts the indicator in the menu bar and returns its button. AppKit must already be running.
+fn add_status_item() -> Obj needs { Mac } {
+    let item = Mac.retain(Mac.status_item(Mac.system_status_bar(Mac.status_bar_class()), -1.0))
+    // Only reachable before Accessibility is granted: once input is blocked nothing can click it.
+    let menu = Mac.new(Mac.menu_class())
+    Mac.add_item(menu, Mac.init_menu_item(
+        Mac.alloc(Mac.menu_item_class()),
+        Mac.string(Mac.string_class(), c"Quit Dustoff"),
+        Mac.selector(c"terminate:"),
+        Mac.string(Mac.string_class(), c"q"),
+    ))
+    Mac.set_menu(item, menu)
+    let button = Mac.button(item)
+    if icon() is .Some(image) { Mac.set_image(button, image) }
+    show_status(button, false)
+    button
+}
+
+/// Dims the menu-bar icon until input is actually blocked; the tooltip says why.
+fn show_status(button: Obj, locked: bool) needs { Mac } {
+    Mac.set_dimmed(button, !locked)
+    let text = if locked { c"Dustoff: locked, hold click 5s to exit" } else { c"Dustoff: allow it in Accessibility to lock input" }
+    Mac.set_tooltip(button, Mac.string(Mac.string_class(), text))
+}

@@ -1,13 +1,17 @@
 #!/bin/sh
 # Builds Dustoff.app into ~/Applications, so Accessibility is granted to Dustoff itself
-# rather than to whichever terminal ran `cargo run`.
+# rather than to whichever terminal ran `blood run`.
 set -e
 cd "$(dirname "$0")"
-cargo build --release
+PATH="$HOME/.blood/bin:$PATH"
+mkdir -p build
+# Size over compile time: ui's GPU stack dominates the binary.
+blood build dustoff.main --opt z --lto full -o build/dustoff
+strip build/dustoff
 app=~/Applications/Dustoff.app
 rm -rf "$app" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-cp target/release/dustoff "$app/Contents/MacOS/dustoff"
+cp build/dustoff "$app/Contents/MacOS/dustoff"
 cat > "$app/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

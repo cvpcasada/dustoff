@@ -1,0 +1,20 @@
+namespace dustoff
+
+test "menu-bar icon decodes" {
+    provide { Mac } { assert icon() is .Some(_) }
+}
+
+test "countdown rounds up and ends at zero" {
+    assert seconds_left(0) == 5
+    assert seconds_left(4_001_000_000) == 1
+    assert seconds_left(HOLD_NS) == 0
+    assert seconds_left(9_000_000_000) == 0
+}
+
+test "a press starts the countdown and letting go cancels it" {
+    let held = Phase.Notice { until: 9 }.after_input(DOWN, 7)
+    assert held == .Holding { since: 7, now: 7 }
+    assert held.after_input(TAP_DISABLED, 8) == held
+    assert held.after_input(UP, 8) == .Locked
+    assert Phase.Notice { until: 9 }.after_input(UP, 8) == .Notice { until: 9 }
+}
